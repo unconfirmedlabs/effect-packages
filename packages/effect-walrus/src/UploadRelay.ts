@@ -19,18 +19,22 @@
  */
 import { sha256 } from "@noble/hashes/sha2.js"
 import * as Bcs from "@unconfirmed/effect-bcs/Bcs"
+import * as Bytes from "@unconfirmed/effect-bcs/Bytes"
 import * as Address from "@unconfirmed/effect-sui/Address"
 import * as Ptb from "@unconfirmed/effect-sui/Ptb"
 import * as Context from "effect/Context"
 import * as Duration from "effect/Duration"
 import * as Effect from "effect/Effect"
+import * as Exit from "effect/Exit"
 import * as Base64 from "effect/encoding/Base64"
 import * as Base64Url from "effect/encoding/Base64Url"
 import * as Layer from "effect/Layer"
 import * as Result from "effect/Result"
 import * as Schema from "effect/Schema"
+import * as Stream from "effect/Stream"
 import * as HttpClient from "effect/http/HttpClient"
 import * as HttpClientRequest from "effect/http/HttpClientRequest"
+import type * as HttpClientResponse from "effect/http/HttpClientResponse"
 import * as Bft from "./Bft.ts"
 import * as BlobId from "./BlobId.ts"
 import * as Certificate from "./Certificate.ts"
@@ -233,6 +237,47 @@ export const layer = (options: UploadRelayOptions): Layer.Layer<UploadRelay, nev
       const minUploadRate = options.minUploadRate ?? DEFAULT_MIN_UPLOAD_RATE
       const tracerPropagation = options.tracerPropagation ?? false
 
+      const utf8Decoder = new TextDecoder()
+      const MAX_JSON_BYTES = 1024 * 1024
+      const MAX_ERROR_BYTES = 16 * 1024
+
+      const readBounded = (
+        res: HttpClientResponse.HttpClientResponse,
+        limit: number,
+        truncate: boolean,
+        fail: (message: string, status?: number) => RelayError
+      ): Effect.Effect<string, RelayError> =>
+        Stream.runFoldEffect(
+          Stream.mapError(res.stream, (e) => fail(e.message, res.status)),
+          () => ({ chunks: [] as Array<Uint8Array>, bytes: 0 }),
+          (acc, chunk) => {
+            if (acc.bytes + chunk.length > limit) {
+              if (truncate) {
+                if (acc.bytes < limit) {
+                  acc.chunks.push(chunk.subarray(0, limit - acc.bytes))
+                  acc.bytes = limit
+                }
+                return Effect.succeed(acc)
+              }
+              return Effect.fail(fail(`response exceeds ${limit} bytes`, res.status))
+            }
+            acc.chunks.push(chunk)
+            acc.bytes += chunk.length
+            return Effect.succeed(acc)
+          }
+        ).pipe(
+          Effect.map((acc) => {
+            if (acc.chunks.length === 1) return utf8Decoder.decode(acc.chunks[0]!)
+            const merged = new Uint8Array(acc.bytes)
+            let offset = 0
+            for (const chunk of acc.chunks) {
+              merged.set(chunk, offset)
+              offset += chunk.length
+            }
+            return utf8Decoder.decode(merged)
+          })
+        )
+
       /** One request; a 2xx body parsed as JSON, everything else a `RelayError`. */
       const call = (
         operation: string,
@@ -243,21 +288,19 @@ export const layer = (options: UploadRelayOptions): Layer.Layer<UploadRelay, nev
           new RelayError({ ...(status !== undefined && { status }), message: `${operation}: ${message}` })
         return http.execute(HttpClientRequest.setHeaders(HttpClientRequest.prependUrl(request, base), headers)).pipe(
           Effect.mapError((e) => fail(e.message)),
-          Effect.flatMap((res) =>
-            Effect.flatMap(
-              Effect.mapError(res.text, (e) => fail(e.message, res.status)),
-              (text): Effect.Effect<unknown, RelayError> => {
-                if (res.status < 200 || res.status >= 300) {
-                  return Effect.fail(fail(text.trim().slice(0, 500) || `HTTP ${res.status}`, res.status))
-                }
-                try {
-                  return Effect.succeed(JSON.parse(text))
-                } catch {
-                  return Effect.fail(fail("response is not JSON", res.status))
-                }
+          Effect.flatMap((res) => {
+            if (res.status < 200 || res.status >= 300) {
+              return Effect.flatMap(readBounded(res, MAX_ERROR_BYTES, true, fail), (text) =>
+                Effect.fail(fail(text.trim().slice(0, 500) || `HTTP ${res.status}`, res.status)))
+            }
+            return Effect.flatMap(readBounded(res, MAX_JSON_BYTES, false, fail), (text): Effect.Effect<unknown, RelayError> => {
+              try {
+                return Effect.succeed(JSON.parse(text))
+              } catch {
+                return Effect.fail(fail("response is not JSON", res.status))
               }
-            )
-          ),
+            })
+          }),
           Effect.timeoutOrElse({
             duration: timeout,
             orElse: () => Effect.fail(fail(`no answer within ${Duration.format(timeout)}`))
@@ -268,16 +311,14 @@ export const layer = (options: UploadRelayOptions): Layer.Layer<UploadRelay, nev
         )
       }
 
-      let cached: TipConfig | undefined
-      const tipConfig = Effect.suspend(() =>
-        cached !== undefined
-          ? Effect.succeed(cached)
-          : Effect.flatMap(call("tipConfig", HttpClientRequest.acceptJson(HttpClientRequest.get("/v1/tip-config"))), (json) => {
-            const parsed = parseTipConfig(json)
-            if (Result.isFailure(parsed)) return Effect.fail(new RelayError({ status: 200, message: `tipConfig: ${parsed.failure}` }))
-            cached = parsed.success
-            return Effect.succeed(parsed.success)
-          })
+      const tipConfig = yield* Effect.cachedWithTTL(
+        Effect.flatMap(call("tipConfig", HttpClientRequest.acceptJson(HttpClientRequest.get("/v1/tip-config"))), (json) => {
+          const parsed = parseTipConfig(json)
+          return Result.isFailure(parsed)
+            ? Effect.fail(new RelayError({ status: 200, message: `tipConfig: ${parsed.failure}` }))
+            : Effect.succeed(parsed.success)
+        }),
+        (exit) => (Exit.isSuccess(exit) ? Duration.infinity : Duration.zero)
       )
 
       const upload = (o: UploadOptions) =>
@@ -395,7 +436,7 @@ export const verifyCertificate = (
     const required = Bft.minCorrect(committee.nShards)
     if (weight < required) return yield* invalid(`signers hold ${weight} shards, need ${required}`)
     const m = certificate.serializedMessage
-    if (m.length !== expectedMessage.length || !m.every((b, i) => b === expectedMessage[i])) {
+    if (!Bytes.equal(m, expectedMessage)) {
       return yield* invalid("message differs from the expected confirmation")
     }
     if (certificate.signature.length !== 96) return yield* invalid(`signature is ${certificate.signature.length} bytes, expected 96`)

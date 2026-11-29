@@ -452,10 +452,11 @@ const registerWith = <E, R>(
     }
   })
 
-/** What a register transaction depends on changed: prices, the package calls go to, the epoch or the shard count. */
+/** What a register transaction depends on changed: prices, the package calls go to, or the epoch.
+ *  (`nShards` is intentionally excluded because `encoded.blobId`/`rootHash` depend on the shard count.) */
 const stateMoved = (a: SystemState, b: SystemState): boolean =>
   a.storagePrice !== b.storagePrice || a.writePrice !== b.writePrice || a.packageId !== b.packageId ||
-  a.epoch !== b.epoch || a.nShards !== b.nShards || a.initialSharedVersion !== b.initialSharedVersion
+  a.epoch !== b.epoch || a.initialSharedVersion !== b.initialSharedVersion
 
 /** The `Blob` a transaction created: by type in the effects, else by reading the created objects. */
 const createdBlob = (effects: Transactions.Effects) =>
@@ -517,7 +518,7 @@ const uploadOnce = (
 
     // The bytes that can be in flight at once, shared by every `PUT` on the same uplink: what a `PUT`'s
     // timeout has to allow for (`StorageNode.scaledTimeout`).
-    const totalBytes = (encoded.primary[0]?.length ?? 0) * 2 * n
+    const totalBytes = ((encoded.primary[0]?.length ?? 0) + (encoded.secondary[0]?.length ?? 0)) * n
     const sharedBytes = Math.min(totalBytes, permits * sliverBytes)
 
     // The global permit is taken per attempt, so a node in backoff does not hold bytes it is not sending.
@@ -837,13 +838,12 @@ const advance = <E, R>(bytes: Uint8Array, options: AdvanceOptions<E, R>) => {
           return { ...machine, encoded, registeredHere: false, step: yield* upload(encoded, step, options) }
         }
         case "Uploaded": {
-          // Checks resumed bytes, and is what a stale certificate needs anyway.
-          const encoded = relay !== undefined ? undefined : yield* encodedFor(machine, step.blobId)
-          if (relay !== undefined) yield* checkedFor(machine, step.blobId)
+          // Verify resumed bytes cheaply first; only run full WASM encoding if the certificate is stale.
+          yield* checkedFor(machine, step.blobId)
           const certified = yield* certify(step, options).pipe(
             Effect.catchIf((e): e is CertificateStale => e instanceof CertificateStale, (e) => Effect.succeed(e))
           )
-          if (!(certified instanceof CertificateStale)) return { ...machine, encoded, checked: true, step: certified }
+          if (!(certified instanceof CertificateStale)) return { ...machine, checked: true, step: certified }
           if (machine.stale >= MAX_STALE) return yield* certified
           // M4: a certificate is bound to its epoch. Nodes that already hold the data answer quickly.
           const { certificate: _, ...rest } = step
@@ -854,8 +854,9 @@ const advance = <E, R>(bytes: Uint8Array, options: AdvanceOptions<E, R>) => {
             const uploaded = yield* uploadViaRelayWith(relay, bytes, authed, authed.digest)
             return { ...machine, checked: true, fresh: true, step: uploaded, stale: machine.stale + 1 }
           }
-          const uploaded = yield* upload(encoded!, registered, options)
-          return { ...machine, step: uploaded, encoded, stale: machine.stale + 1 }
+          const encoded = yield* encodedFor(machine, step.blobId)
+          const uploaded = yield* upload(encoded, registered, options)
+          return { ...machine, checked: true, step: uploaded, encoded, stale: machine.stale + 1 }
         }
         case "Certified":
           return undefined

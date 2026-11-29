@@ -145,19 +145,14 @@ const onChain = (wallet: Wallet.Wallet, chain: Features.SuiChain, all: ReadonlyA
 const sameAddresses = (a: ReadonlyArray<Wallet.Account>, b: ReadonlyArray<Wallet.Account>) =>
   a.length === b.length && a.every((x, i) => x.address === b[i]!.address)
 
-interface Saved {
-  readonly wallet: string
-  readonly address: string
-}
+const SavedSchema = /* @__PURE__ */ Schema.fromJsonString(
+  /* @__PURE__ */ Schema.Struct({ wallet: Schema.String, address: Schema.String })
+)
+type Saved = typeof SavedSchema.Type
+const decodeSaved = /* @__PURE__ */ Schema.decodeUnknownOption(SavedSchema)
 
-const parseSaved = (raw: string | undefined): Saved | undefined => {
-  try {
-    const v = raw === undefined ? undefined : JSON.parse(raw)
-    return typeof v?.wallet === "string" && typeof v?.address === "string" ? { wallet: v.wallet, address: v.address } : undefined
-  } catch {
-    return undefined
-  }
-}
+const parseSaved = (raw: string | undefined): Saved | undefined =>
+  raw === undefined ? undefined : Option.getOrUndefined(decodeSaved(raw))
 
 const make = (options: Options) =>
   Effect.gen(function*() {

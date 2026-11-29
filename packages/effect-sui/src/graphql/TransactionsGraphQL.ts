@@ -1,10 +1,13 @@
+import * as DateTime from "effect/DateTime"
 import * as Effect from "effect/Effect"
 import * as GraphQL from "effect/graphql/GraphQL"
 import * as GraphQLClient from "effect/graphql/GraphQLClient"
 import * as GraphQLGroup from "effect/graphql/GraphQLGroup"
 import type * as GraphQLProtocol from "effect/graphql/GraphQLProtocol"
 import * as Layer from "effect/Layer"
+import * as Option from "effect/Option"
 import * as Schema from "effect/Schema"
+import * as Hash from "../Hash.ts"
 import { RpcError } from "../RpcError.ts"
 import { needsGasSelection, toProto } from "../grpc/transaction.ts"
 import * as Transactions from "../Transactions.ts"
@@ -247,18 +250,24 @@ export const layer: Layer.Layer<Transactions.Transactions, never, GraphQLProtoco
           .pipe(
             call,
             Effect.flatMap(({ executeTransaction: r }) =>
-              r.effects === null ? noEffects("ExecuteTransaction") : complete("ExecuteTransaction", r.effects, options?.include, true).pipe(
-                // The transaction executed; only reading the rest of its object
-                // changes (or events) failed. Say so, with the digest, so the
-                // caller can reconcile instead of reading it as a failed submission.
-                Effect.mapError((e) =>
-                  new RpcError({
-                    method: e.method,
-                    code: e.code,
-                    message: `transaction ${r.effects!.digest} executed, but its effects could not be read in full: ${e.message}`
+              r.effects === null
+                ? Effect.fail(
+                  new Transactions.ExecutedEffectsIncomplete({
+                    digest: Hash.transactionDigest(txBytes),
+                    message: "ExecuteTransaction returned no effects"
                   })
                 )
-              )
+                : complete("ExecuteTransaction", r.effects, options?.include, true).pipe(
+                  // The transaction executed; only reading the rest of its object
+                  // changes (or events) failed. Signal ExecutedEffectsIncomplete
+                  // with the digest so Lifecycle reconciles instead of retrying or refusing.
+                  Effect.mapError((e) =>
+                    new Transactions.ExecutedEffectsIncomplete({
+                      digest: r.effects!.digest,
+                      message: `transaction ${r.effects!.digest} executed, but its effects could not be read in full: ${e.message}`
+                    })
+                  )
+                )
             ),
             Effect.withSpan("Transactions.execute")
           ),
@@ -273,11 +282,15 @@ export const layer: Layer.Layer<Transactions.Transactions, never, GraphQLProtoco
           Effect.flatMap((r): Effect.Effect<Transactions.Effects, RpcError | Transactions.TransactionNotFound> => {
             const e = r.transactionEffects
             if (e === null) return Effect.fail(new Transactions.TransactionNotFound({ digest }))
-            const timestampMs = e.timestamp === null ? undefined : Date.parse(e.timestamp)
-            if (timestampMs !== undefined && !Number.isFinite(timestampMs)) {
-              return Effect.fail(
-                new RpcError({ method: "GetTransactionEffects", code: "DATA_LOSS", message: `unreadable timestamp ${JSON.stringify(e.timestamp)}` })
-              )
+            let timestampMs: number | undefined
+            if (e.timestamp !== null) {
+              const dt = DateTime.make(e.timestamp)
+              if (Option.isNone(dt)) {
+                return Effect.fail(
+                  new RpcError({ method: "GetTransactionEffects", code: "DATA_LOSS", message: `unreadable timestamp ${JSON.stringify(e.timestamp)}` })
+                )
+              }
+              timestampMs = DateTime.toEpochMillis(dt.value)
             }
             return Effect.map(complete("GetTransactionEffects", e, options?.include, false), (fx) => ({
               ...fx,

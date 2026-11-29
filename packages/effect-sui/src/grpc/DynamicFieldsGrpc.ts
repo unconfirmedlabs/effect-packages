@@ -13,6 +13,7 @@ import {
   objectFieldNameType
 } from "../DynamicFields.ts"
 import { Objects } from "../Objects.ts"
+import { RpcError } from "../RpcError.ts"
 import * as TypeTag from "../TypeTag.ts"
 import type * as P from "./generated/proto.ts"
 import * as Rpc from "./generated/lean.ts"
@@ -91,6 +92,15 @@ export const layer: Layer.Layer<DynamicFields, never, GrpcWeb | Objects> = /* @_
       getObject: (parent, name) =>
         readField(parent, objectFieldNameType(name.type), name).pipe(
           Effect.flatMap((f) => {
+            if (f.value.length < 32) {
+              return Effect.fail(
+                new RpcError({
+                  method: "DynamicFields.getObject",
+                  code: "DATA_LOSS",
+                  message: `dynamic object field ${f.fieldId} value is ${f.value.length} bytes, expected at least 32`
+                })
+              )
+            }
             const childId = Address.fromBytes(f.value.subarray(0, 32))
             return objects.get(childId).pipe(
               Effect.catchTag("ObjectNotFound", () =>

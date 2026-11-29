@@ -150,9 +150,9 @@ export const blob = (blobId: BlobId, options: ReadOptions = {}): Effect.Effect<U
  */
 const checkAbsent = (nodes: Nodes, blobId: BlobId, retry: Schedule.Schedule<unknown, NodeError>) =>
 <A, R>(read: Effect.Effect<A, ReadError, R>): Effect.Effect<A, ReadError, R | Committees> =>
-  Effect.catchIf(
+  Effect.catchTag(
     read,
-    (e): e is NotEnoughSlivers | NoMetadata => e._tag === "NotEnoughSlivers" || e._tag === "NoMetadata",
+    ["NotEnoughSlivers", "NoMetadata"],
     (e) =>
       Effect.gen(function*() {
         const committees = yield* Effect.service(Committees)
@@ -334,11 +334,11 @@ const summarize = (failures: Iterable<{ readonly weight: number; readonly error:
 const classify = <E>(
   blobId: BlobId,
   n: number,
-  failures: ReadonlyArray<{ readonly weight: number; readonly error: NodeError }>,
+  failures: ReadonlyArray<Quorum.Failure<unknown, NodeError>>,
   fallback: () => E
 ): BlobNotFound | BlobBlocked | E => {
-  const notFound = Quorum.failedWeight(failures as ReadonlyArray<Quorum.Failure<unknown, NodeError>>, (e) => e.kind === "NotFound")
-  const blocked = Quorum.failedWeight(failures as ReadonlyArray<Quorum.Failure<unknown, NodeError>>, (e) => e.kind === "Blocked")
+  const notFound = Quorum.failedWeight(failures, (e) => e.kind === "NotFound")
+  const blocked = Quorum.failedWeight(failures, (e) => e.kind === "Blocked")
   if (notFound + blocked >= Bft.quorum(n)) return notFound > blocked ? new BlobNotFound({ blobId }) : new BlobBlocked({ blobId })
   return fallback()
 }

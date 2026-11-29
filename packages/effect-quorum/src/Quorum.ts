@@ -256,8 +256,8 @@ const prepare = <M, A, E, R>(
   numbers: Record<string, number>
 ): Effect.Effect<{ entries: Array<Entry<M>>; unstarted: Array<Unsettled<M>>; total: number }> =>
   Effect.suspend(() => {
-    for (const name in numbers) {
-      if (!isFiniteNumber(numbers[name])) return invalid(`${name} must be a finite number, got ${numbers[name]}`)
+    for (const [name, value] of Object.entries(numbers)) {
+      if (!isFiniteNumber(value)) return invalid(`${name} must be a finite number, got ${value}`)
     }
     const c = common.concurrency
     if (c !== undefined && c !== "unbounded" && typeof c !== "function" && !(Number.isInteger(c) && c >= 1)) {
@@ -284,11 +284,12 @@ const prepare = <M, A, E, R>(
 const arrange = <M>(entries: Array<Entry<M>>, order: Order | undefined): Effect.Effect<Array<Entry<M>>> => {
   if (order === "shuffle") return Random.shuffle(entries)
   if (order === "weightedShuffle") {
-    // Efraimidis–Spirakis: sort by u^(1/w) descending, so heavier members tend to come first.
+    // Efraimidis–Spirakis in log space: sort by ln(u)/w descending, so heavier members tend to come first
+    // without float64 underflow on large weights (e.g. validator stakes in MIST).
     return Effect.gen(function*() {
       const keyed: Array<{ entry: Entry<M>; key: number }> = []
-      for (const entry of entries) keyed.push({ entry, key: (yield* Random.next) ** (1 / entry.weight) })
-      return keyed.sort((a, b) => b.key - a.key).map((k) => k.entry)
+      for (const entry of entries) keyed.push({ entry, key: Math.log(yield* Random.next) / entry.weight })
+      return keyed.sort((a, b) => (b.key > a.key ? 1 : b.key < a.key ? -1 : 0)).map((k) => k.entry)
     })
   }
   return Effect.succeed(entries)
@@ -342,7 +343,7 @@ const drive = <M, A, E, R>(
         schedule ? Effect.retry(common.run(member), { schedule, while: retryWhile }) : common.run(member)
 
       const fill = Effect.gen(function*() {
-        while (next < entries.length && running < (yield* Effect.try({ try: limit, catch: (e) => e }).pipe(Effect.orDie))) {
+        while (next < entries.length && running < (yield* Effect.sync(limit))) {
           const slot = next++
           running++
           state[slot] = "running"
@@ -473,7 +474,7 @@ const drive = <M, A, E, R>(
           : Effect.succeed(decision)
 
       const exit = yield* Effect.exit(restore(Effect.flatMap(race, after)))
-      yield* Scope.close(scope, Exit.void)
+      yield* Scope.close(scope, exit)
       const decision = yield* exit
       const unsettled: Array<Unsettled<M>> = []
       entries.forEach((e, slot) => {
@@ -628,7 +629,7 @@ export const agree = <M, A, K extends Key, E, R>(
         let best = 0
         for (const g of groups) {
           if (g.weight > best) best = g.weight
-          if (t.reached >= quorum && g.weight >= threshold && (!winner || prefer(g, winner) > 0)) winner = g
+          if (t.reached >= quorum && g.weight >= threshold && (!winner || (g !== winner && prefer(g, winner) > 0))) winner = g
         }
         if (winner) return "done"
         const remaining = t.total - t.reached - t.failed

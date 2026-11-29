@@ -420,9 +420,18 @@ class ModuleRenderer {
     }
     this.packageShadowed = supported.length > 0 && file.datatypes.some((d) => d.name === "Package")
     this.originsShadowed = this.usesOrigins && file.datatypes.some((d) => d.name === "Origins")
-    this.optionAlias = file.datatypes.some((d) => d.name === "Option") ? "EffectOption" : "Option"
-    this.schemaAlias = file.datatypes.some((d) => d.name === "Schema") ? "EffectSchema" : "Schema"
-    this.taken.add(this.optionAlias).add(this.schemaAlias)
+    const freshAlias = (preferred: string, fallback: string) => {
+      if (!file.datatypes.some((d) => d.name === preferred)) {
+        this.taken.add(preferred)
+        return preferred
+      }
+      let alias = fallback
+      while (this.taken.has(alias)) alias = `${alias}_`
+      this.taken.add(alias)
+      return alias
+    }
+    this.optionAlias = freshAlias("Option", "EffectOption")
+    this.schemaAlias = freshAlias("Schema", "EffectSchema")
 
     // Exported names: functions already in camelCase claim theirs first; one
     // whose camelCase form is taken (`foo_bar` next to `fooBar`, or a type's

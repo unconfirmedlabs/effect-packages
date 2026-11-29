@@ -284,7 +284,7 @@ export const make = (options?: EncoderOptions): Effect.Effect<EncoderService, En
     const blsVerifyAggregate: EncoderService["blsVerifyAggregate"] = (publicKeys, message, signature) =>
       attempt("blsVerifyAggregate", () => wasm.bls12381_min_pk_verify_aggregate([...publicKeys], message, signature))
 
-    return { encode, blobId, decode, sliverRoots, blsVerify, blsAggregate, blsVerifyAggregate } satisfies EncoderService
+    return Encoder.of({ encode, blobId, decode, sliverRoots, blsVerify, blsAggregate, blsVerifyAggregate })
   })
 
 /**

@@ -400,10 +400,19 @@ export const layerVerified = (
       const config = yield* Effect.service(SealConfig)
       const verified = new Set<string>()
       const pair = (s: KeyServer) => `${s.objectId}:${bytesToHex(s.publicKey)}`
-      const check = (server: KeyServer) =>
-        verified.has(pair(server))
+      const remember = (k: string) => {
+        if (verified.size >= CACHE_CAPACITY) {
+          const oldest = verified.values().next().value
+          if (oldest !== undefined) verified.delete(oldest)
+        }
+        verified.add(k)
+      }
+      const check = (server: KeyServer) => {
+        const k = pair(server)
+        return verified.has(k)
           ? Effect.succeed(server)
-          : Effect.tap(verify(server), () => Effect.sync(() => verified.add(pair(server))))
+          : Effect.tap(verify(server), () => Effect.sync(() => remember(k)))
+      }
       return yield* makeService((id) => Effect.flatMap(load(config, id), check), options)
     })
   )

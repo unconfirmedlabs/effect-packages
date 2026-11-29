@@ -31,7 +31,10 @@ export const layer: Layer.Layer<Checkpoints, never, GrpcWeb> = /* @__PURE__ */ L
           )),
       subscribe: grpc
         .serverStream(Rpc.SubscriptionService_SubscribeCheckpoints, { read_mask: MASK })
-        .pipe(Stream.map((r) => summary(r.checkpoint)))
+        .pipe(
+          Stream.filter((r): r is P.SubscribeCheckpointsResponse & { readonly checkpoint: P.Checkpoint } => r.checkpoint !== undefined),
+          Stream.map((r) => summary(r.checkpoint))
+        )
     })
   })
 )

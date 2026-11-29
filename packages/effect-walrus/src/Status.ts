@@ -3,6 +3,7 @@
  * total order (the Rust `Ord`, `crates/walrus-storage-node-client/src/api.rs:138-200`)
  * and a canonical grouping key.
  */
+import * as Predicate from "effect/Predicate"
 import * as Schema from "effect/Schema"
 import * as SchemaTransformation from "effect/SchemaTransformation"
 
@@ -59,7 +60,7 @@ export const BlobStatusType: Schema.Codec<BlobStatus> = /* @__PURE__ */ Schema.U
 // The node's JSON
 // -----------------------------------------------------------------------------
 
-const isRecord = (u: unknown): u is Record<string, unknown> => typeof u === "object" && u !== null && !Array.isArray(u)
+const isRecord = Predicate.isObject
 
 // Normalise the node's JSON into the decoded shape. Never throws: anything it
 // cannot place is passed on as is and rejected by `BlobStatusType`.

@@ -1,10 +1,10 @@
 import * as Effect from "effect/Effect"
+import * as Exit from "effect/Exit"
 import * as Layer from "effect/Layer"
 import { Chain, type ChainInfo } from "../Chain.ts"
 import { RpcError } from "../RpcError.ts"
 import type { ObjectDigest } from "../TransactionData.ts"
 import * as Rpc from "./generated/lean.ts"
-import { successFor } from "./cache.ts"
 import { GrpcWeb } from "./GrpcWeb.ts"
 
 const missing = (method: string, field: string) =>
@@ -22,7 +22,7 @@ export const layer: Layer.Layer<Chain, never, GrpcWeb> = /* @__PURE__ */ Layer.e
     const grpc = yield* GrpcWeb
     const getEpoch = Rpc.LedgerService_GetEpoch.path
     const getInfo = Rpc.LedgerService_GetServiceInfo.path
-    const referenceGasPrice = grpc
+    const referenceGasPrice = yield* grpc
       .unary(Rpc.LedgerService_GetEpoch, { read_mask: { paths: ["reference_gas_price"] } })
       .pipe(
         Effect.flatMap((r) =>
@@ -30,9 +30,9 @@ export const layer: Layer.Layer<Chain, never, GrpcWeb> = /* @__PURE__ */ Layer.e
             ? missing(getEpoch, "reference_gas_price")
             : Effect.succeed(r.epoch.reference_gas_price)
         ),
-        (e) => successFor(e, "30 seconds")
+        Effect.cachedWithTTL((exit) => (Exit.isSuccess(exit) ? "30 seconds" : 0))
       )
-    const info = grpc.unary(Rpc.LedgerService_GetServiceInfo, {}).pipe(
+    const info = yield* grpc.unary(Rpc.LedgerService_GetServiceInfo, {}).pipe(
       Effect.flatMap((i) => {
         if (i.chain_id === undefined || i.chain_id === "") return missing(getInfo, "chain_id")
         if (i.epoch === undefined) return missing(getInfo, "epoch")
@@ -44,7 +44,7 @@ export const layer: Layer.Layer<Chain, never, GrpcWeb> = /* @__PURE__ */ Layer.e
           checkpointHeight: i.checkpoint_height
         })
       }),
-      (e) => successFor(e, "30 seconds")
+      Effect.cachedWithTTL((exit) => (Exit.isSuccess(exit) ? "30 seconds" : 0))
     )
     return Chain.of({ info, referenceGasPrice })
   })

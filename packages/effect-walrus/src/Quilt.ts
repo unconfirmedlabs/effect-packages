@@ -374,7 +374,8 @@ const computeSymbolSize = (sizes: ReadonlyArray<number>, columns: number, rows: 
     Math.ceil(sizes[0]! / (rows * MAX_INDEX_COLUMNS)),
     Math.ceil(INDEX_PREFIX_BYTES / rows)
   )
-  let hi = Math.ceil(Math.max(...sizes) / (Math.floor(columns / sizes.length) * rows))
+  const maxSize = sizes.reduce((a, b) => (a > b ? a : b), 0)
+  let hi = Math.ceil(maxSize / (Math.floor(columns / sizes.length) * rows))
   while (lo < hi) {
     const mid = Math.floor((lo + hi) / 2)
     if (fits(sizes, columns, mid * rows)) hi = mid

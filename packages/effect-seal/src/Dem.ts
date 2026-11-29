@@ -126,30 +126,34 @@ const subtle: Effect.Effect<SubtleCrypto, CryptoUnavailable> = /* @__PURE__ */ E
     : Effect.succeed(s)
 })
 
+/** WebCrypto requires an ArrayBuffer-backed view (rejects SharedArrayBuffer with TypeError). */
+const toArrayBufferView = (u: Uint8Array): Uint8Array<ArrayBuffer> =>
+  u.buffer instanceof ArrayBuffer ? (u as Uint8Array<ArrayBuffer>) : u.slice()
+
 const importAes = (key: Uint8Array, usage: "encrypt" | "decrypt") =>
   Effect.flatMap(subtle, (s) =>
     Effect.tryPromise({
-      try: () => s.importKey("raw", key as Uint8Array<ArrayBuffer>, "AES-GCM", false, [usage]),
+      try: () => s.importKey("raw", toArrayBufferView(key), "AES-GCM", false, [usage]),
       catch: unavailable
     }).pipe(Effect.map((k) => [s, k] as const)))
 
 const aesParams = (aad: Uint8Array): AesGcmParams => ({
   name: "AES-GCM",
-  iv: AES_IV as Uint8Array<ArrayBuffer>,
-  additionalData: aad as Uint8Array<ArrayBuffer>
+  iv: toArrayBufferView(AES_IV),
+  additionalData: toArrayBufferView(aad)
 })
 
 const aesEncrypt = (key: Uint8Array, data: Uint8Array, aad: Uint8Array) =>
   Effect.flatMap(importAes(key, "encrypt"), ([s, k]) =>
     Effect.tryPromise({
-      try: () => s.encrypt(aesParams(aad), k, data as Uint8Array<ArrayBuffer>),
+      try: () => s.encrypt(aesParams(aad), k, toArrayBufferView(data)),
       catch: unavailable
     }).pipe(Effect.map((buffer) => new Uint8Array(buffer))))
 
 const aesDecrypt = (key: Uint8Array, blob: Uint8Array, aad: Uint8Array) =>
   Effect.flatMap(importAes(key, "decrypt"), ([s, k]) =>
     Effect.tryPromise({
-      try: () => s.decrypt(aesParams(aad), k, blob as Uint8Array<ArrayBuffer>),
+      try: () => s.decrypt(aesParams(aad), k, toArrayBufferView(blob)),
       catch: () => new DecryptionFailed({ reason: "tag" })
     }).pipe(Effect.map((buffer) => new Uint8Array(buffer))))
 

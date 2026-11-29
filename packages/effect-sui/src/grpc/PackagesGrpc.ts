@@ -1,13 +1,16 @@
+import * as Cache from "effect/Cache"
+import * as Duration from "effect/Duration"
 import * as Effect from "effect/Effect"
+import * as Exit from "effect/Exit"
 import * as Layer from "effect/Layer"
 import * as Request from "effect/Request"
 import * as RequestResolver from "effect/RequestResolver"
+import type { Address } from "../Address.ts"
 import { type FunctionTarget, type MoveFunction, PackageNotFound, Packages, type Parameter, type Reference } from "../Packages.ts"
 import { RpcError } from "../RpcError.ts"
 import type * as P from "./generated/proto.ts"
 import { convert, MODULES_PATHS } from "./convert.ts"
 import * as Rpc from "./generated/lean.ts"
-import { successByKey } from "./cache.ts"
 import { GrpcWeb } from "./GrpcWeb.ts"
 
 class GetFunction extends Request.Class<FunctionTarget, MoveFunction, RpcError> {}
@@ -68,14 +71,19 @@ export const layer: Layer.Layer<Packages, never, GrpcWeb> = /* @__PURE__ */ Laye
         )
     )
     // Successes only: a transient failure must not poison the target for the layer's lifetime.
-    const cache = successByKey<string, MoveFunction>(4096)
+    const cache = yield* Cache.makeWith(
+      (key: string) => {
+        const [pkg, module, fn] = key.split("::") as [string, string, string]
+        return Effect.request(new GetFunction({ package: pkg as Address, module, function: fn }), resolver)
+      },
+      {
+        capacity: 4096,
+        timeToLive: (exit) => (Exit.isSuccess(exit) ? Duration.infinity : Duration.zero)
+      }
+    )
 
     return Packages.of({
-      getFunction: (target) =>
-        cache(
-          `${target.package}::${target.module}::${target.function}`,
-          Effect.request(new GetFunction({ package: target.package, module: target.module, function: target.function }), resolver)
-        ),
+      getFunction: (target) => Cache.get(cache, `${target.package}::${target.module}::${target.function}`),
       // `GetPackage` lists modules without their contents; `GetObject` has them.
       getModules: (packageId) =>
         grpc.unary(Rpc.LedgerService_GetObject, { object_id: packageId, read_mask: { paths: MODULES_PATHS } }).pipe(

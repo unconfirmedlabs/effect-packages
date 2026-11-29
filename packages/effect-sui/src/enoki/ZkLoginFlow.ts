@@ -135,13 +135,15 @@ export const complete = (
     })
     const legacyAddress = current.address !== expected &&
       PublicIdentifier.toAddress(current.publicKey.bytes, { legacyAddress: true }) === expected
-    const signer = yield* ZkLogin.signer({
-      ephemeral: session.ephemeral,
-      inputs: proof,
-      maxEpoch: session.maxEpoch,
-      legacyAddress,
-      address: expected
-    })
+    const signer = current.address === expected
+      ? current
+      : yield* ZkLogin.signer({
+        ephemeral: session.ephemeral,
+        inputs: proof,
+        maxEpoch: session.maxEpoch,
+        legacyAddress,
+        address: expected
+      })
     return { signer, address: signer.address, salt: account.salt, proof }
   })
 

@@ -197,6 +197,7 @@ const sliverSource = (
     const pending = new Map<number, { readonly bytes: Uint8Array; readonly data: Uint8Array }>()
     let fallback: Source | undefined
 
+    const maxBytes = Encoding.bcsSliverBytes(metadata.unencodedLength, n).secondary
     const fetchColumn = (s: number): Effect.Effect<void, NodeError> =>
       Effect.suspend(() => {
         const pair = Encoding.pairOfSecondary(s, n)
@@ -210,7 +211,7 @@ const sliverSource = (
         })()
         if (!node) return Effect.fail(new NodeError({ node: `shard ${shard}`, kind: "Unavailable", message: `no node holds shard ${shard}` }))
         const url = node.url.replace(/\/+$/, "")
-        return nodes.sliver(node, quiltId, pair, "secondary").pipe(
+        return nodes.sliver(node, quiltId, pair, "secondary", { maxBytes }).pipe(
           Effect.flatMap((bytes) => {
             const parsed = Messages.parseSliver(bytes)
             const checked = Messages.checkSliver(bytes, { index: s, symbolSize: layout.symbolSize, symbols: layout.rows })
@@ -271,7 +272,10 @@ const sliverSource = (
 
     const check: Source["check"] = (ranges) =>
       Effect.suspend(() => {
-        if (fallback || !verify) return Effect.succeed(true)
+        // If we fell back to reading the full blob while fetching unverified columns, return false so
+        // the caller re-decodes the index from the verified fallback blob rather than trusting earlier offsets.
+        if (fallback) return Effect.succeed(false)
+        if (!verify) return Effect.succeed(true)
         // A column that is not fetched yet cannot be checked: the verified path fetches and checks it.
         for (const [start, end] of ranges) for (let s = start; s < end; s++) if (!verified.has(s) && !pending.has(s)) return Effect.succeed(false)
         return checkRanges(ranges)

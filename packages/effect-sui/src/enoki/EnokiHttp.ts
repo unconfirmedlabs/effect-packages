@@ -7,6 +7,7 @@
 import * as SignatureScheme from "../SignatureScheme.ts"
 import * as Duration from "effect/Duration"
 import * as Effect from "effect/Effect"
+import * as Base64 from "effect/encoding/Base64"
 import * as Exit from "effect/Exit"
 import * as Layer from "effect/Layer"
 import * as Option from "effect/Option"
@@ -50,11 +51,7 @@ export interface EnokiHttpOptions {
   readonly requestTimeout?: Duration.Input
 }
 
-const toBase64 = (bytes: Uint8Array): string => {
-  let binary = ""
-  for (const b of bytes) binary += String.fromCharCode(b)
-  return btoa(binary)
-}
+const toBase64 = Base64.encode
 
 /** `flag || bytes` in base64, as `PublicKey.toSuiPublicKey()`. */
 const suiPublicKey = (pk: SignatureScheme.PublicKey) => toBase64(SignatureScheme.toSuiBytes(pk))
@@ -208,7 +205,7 @@ export const layer = (options: EnokiHttpOptions): Layer.Layer<EnokiClient, never
             body: { signature: toBase64(input.signature) }
           })),
         sponsorAndExecuteTransaction: (input) =>
-          call("sponsorAndExecuteTransaction", "POST", "transaction-blocks/sponsor/execute", E.ExecutedTransaction, {
+          dropAppWhenStale(call("sponsorAndExecuteTransaction", "POST", "transaction-blocks/sponsor/execute", E.ExecutedTransaction, {
             body: {
               network: input.network,
               transactionBytes: toBase64(input.transactionBytes),
@@ -216,7 +213,7 @@ export const layer = (options: EnokiHttpOptions): Layer.Layer<EnokiClient, never
               allowedAddresses: input.allowedAddresses,
               allowedMoveCallTargets: input.allowedMoveCallTargets
             }
-          })
+          }))
       })
     })
   )

@@ -79,10 +79,10 @@ export const scheme: SignatureScheme.SignatureScheme<ZkLoginVerifier> = {
       if (signature[0] !== FLAG) return yield* invalid("member signature is not a serialized zkLogin signature (0x05 || body)")
       const body = signature.subarray(1)
       const { identifier } = yield* parse(body)
-      const member = yield* Effect.try({
-        try: () => PublicIdentifier.normalizeUnsafe(publicKey, false),
-        catch: () => invalid("malformed member public identifier")
-      })
+      const member = yield* PublicIdentifier.parse(publicKey).pipe(
+        Effect.mapError(() => invalid("malformed member public identifier")),
+        Effect.map(() => PublicIdentifier.normalizeUnsafe(publicKey, false))
+      )
       if (!Bytes.equal(identifier, member)) return yield* invalid("signature is not from this member's zkLogin identity")
       yield* ask(signature, intentMessage, PublicIdentifier.toAddress(publicKey))
     })

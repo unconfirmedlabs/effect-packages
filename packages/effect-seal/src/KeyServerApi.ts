@@ -20,7 +20,9 @@ import * as Context from "effect/Context"
 import * as Duration from "effect/Duration"
 import * as Effect from "effect/Effect"
 import * as Layer from "effect/Layer"
+import * as Predicate from "effect/Predicate"
 import * as Redacted from "effect/Redacted"
+import * as Stream from "effect/Stream"
 import * as Headers from "effect/http/Headers"
 import * as HttpClient from "effect/http/HttpClient"
 import * as HttpClientRequest from "effect/http/HttpClientRequest"
@@ -162,7 +164,10 @@ const BY_NAME: Readonly<Record<string, KeyServerErrorKind>> = {
   Failure: "Unavailable"
 }
 
-const isRecord = (u: unknown): u is Record<string, unknown> => typeof u === "object" && u !== null && !Array.isArray(u)
+const isRecord = Predicate.isObject
+const utf8Decoder = /* @__PURE__ */ new TextDecoder()
+/** Cap on error response bodies read into memory before parsing/truncation. */
+const MAX_ERROR_BODY_BYTES = 16 * 1024
 
 /** The start of a body that is not Seal's JSON, kept as `message`. */
 const MAX_TEXT = 500
@@ -389,8 +394,41 @@ export const layer = (options: KeyServerApiOptions = {}): Layer.Layer<KeyServerA
             requestId,
             message: scrub(server, `${operation}: ${message}`)
           })
-        const text = (res: HttpClientResponse.HttpClientResponse) =>
-          Effect.mapError(res.text, (e) => fail("Unavailable", `reading the body: ${e.message}`, res.status))
+        const readBounded = (
+          res: HttpClientResponse.HttpClientResponse,
+          limit: number,
+          truncate: boolean
+        ): Effect.Effect<string, KeyServerError> =>
+          Stream.runFoldEffect(
+            Stream.mapError(res.stream, (e) => fail("Unavailable", `reading the body: ${e.message}`, res.status)),
+            () => ({ chunks: [] as Array<Uint8Array>, bytes: 0 }),
+            (acc, chunk) => {
+              if (acc.bytes + chunk.length > limit) {
+                if (truncate) {
+                  if (acc.bytes < limit) {
+                    acc.chunks.push(chunk.subarray(0, limit - acc.bytes))
+                    acc.bytes = limit
+                  }
+                  return Effect.succeed(acc)
+                }
+                return Effect.fail(fail("Malformed", `response exceeds ${limit} bytes`, res.status))
+              }
+              acc.chunks.push(chunk)
+              acc.bytes += chunk.length
+              return Effect.succeed(acc)
+            }
+          ).pipe(
+            Effect.map((acc) => {
+              if (acc.chunks.length === 1) return utf8Decoder.decode(acc.chunks[0]!)
+              const merged = new Uint8Array(acc.bytes)
+              let offset = 0
+              for (const chunk of acc.chunks) {
+                merged.set(chunk, offset)
+                offset += chunk.length
+              }
+              return utf8Decoder.decode(merged)
+            })
+          )
         const headers: Record<string, string> = {
           "Content-Type": "application/json",
           "Request-Id": requestId,
@@ -410,7 +448,7 @@ export const layer = (options: KeyServerApiOptions = {}): Layer.Layer<KeyServerA
                 const retryAfter = res.status === 429 || res.status === 503
                   ? parseRetryAfter(res.headers["retry-after"], now)
                   : undefined
-                return text(res).pipe(
+                return readBounded(res, MAX_ERROR_BODY_BYTES, true).pipe(
                   Effect.orElseSucceed(() => ""),
                   Effect.flatMap((body) => Effect.fail(fromResponse(server, res.status, body, requestId, retryAfter)))
                 )
@@ -429,10 +467,7 @@ export const layer = (options: KeyServerApiOptions = {}): Layer.Layer<KeyServerA
             if (Number.isFinite(declared) && declared > maxBytes) {
               return Effect.fail(fail("Malformed", `response of ${declared} bytes exceeds ${maxBytes}`, res.status))
             }
-            return Effect.flatMap(text(res), (body) => {
-              if (body.length > maxBytes) {
-                return Effect.fail(fail("Malformed", `response exceeds ${maxBytes} bytes`, res.status))
-              }
+            return Effect.flatMap(readBounded(res, maxBytes, false), (body) => {
               let json: unknown
               try {
                 json = JSON.parse(body)

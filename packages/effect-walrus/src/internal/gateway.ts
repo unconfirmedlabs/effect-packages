@@ -6,9 +6,12 @@
  */
 import * as Duration from "effect/Duration"
 import * as Effect from "effect/Effect"
+import * as Predicate from "effect/Predicate"
 import * as HttpClient from "effect/http/HttpClient"
 import * as HttpClientRequest from "effect/http/HttpClientRequest"
 import { GatewayError } from "../Errors.ts"
+
+const utf8Decoder = /* @__PURE__ */ new TextDecoder()
 
 export interface GatewayOptions {
   /** The daemon's base URL, e.g. `https://aggregator.walrus-testnet.walrus.space`. */
@@ -28,11 +31,12 @@ export interface GatewayOptions {
  */
 export const errorMessage = (status: number, text: string): string => {
   try {
-    const parsed = JSON.parse(text) as { error?: { message?: unknown; details?: ReadonlyArray<{ reason?: unknown }> } }
-    const message = parsed?.error?.message
-    if (typeof message === "string") {
-      const reason = parsed.error?.details?.find((d) => typeof d?.reason === "string")?.reason
-      return typeof reason === "string" ? `${message} (${reason})` : message
+    const parsed: unknown = JSON.parse(text)
+    const error = Predicate.isObject(parsed) ? parsed.error : undefined
+    if (Predicate.isObject(error) && typeof error.message === "string") {
+      const details = Array.isArray(error.details) ? error.details : []
+      const info = details.find((d) => Predicate.isObject(d) && typeof d.reason === "string")
+      return Predicate.isObject(info) && typeof info.reason === "string" ? `${error.message} (${info.reason})` : error.message
     }
   } catch {
     // not JSON: fall through
@@ -66,7 +70,7 @@ export const makeCall = (
           (buf) =>
             res.status >= 200 && res.status < 300
               ? Effect.succeed({ status: res.status, body: new Uint8Array(buf) })
-              : Effect.fail(fail(errorMessage(res.status, new TextDecoder().decode(buf)), res.status))
+              : Effect.fail(fail(errorMessage(res.status, utf8Decoder.decode(buf)), res.status))
         )
       ),
       Effect.timeoutOrElse({

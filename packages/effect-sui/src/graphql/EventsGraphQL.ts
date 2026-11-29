@@ -285,16 +285,18 @@ export const layer: Layer.Layer<Events.Events, never, GraphQLProtocol.GraphQLPro
           )
         if (plans.success.length === 1) return one(plans.success[0]!)
         // Several terms: one subscription each, an event matching several emitted once.
-        const seen = new Set<string>()
-        return Stream.mergeAll(plans.success.map(one), { concurrency: "unbounded" }).pipe(
-          Stream.filter((e) => {
-            const key = `${e.transactionDigest}:${e.eventIndex}`
-            if (seen.has(key)) return false
-            seen.add(key)
-            if (seen.size > 10_000) seen.delete(seen.values().next().value!)
-            return true
-          })
-        )
+        return Stream.suspend(() => {
+          const seen = new Set<string>()
+          return Stream.mergeAll(plans.success.map(one), { concurrency: "unbounded" }).pipe(
+            Stream.filter((e) => {
+              const key = `${e.transactionDigest}:${e.eventIndex}`
+              if (seen.has(key)) return false
+              seen.add(key)
+              if (seen.size > 10_000) seen.delete(seen.values().next().value!)
+              return true
+            })
+          )
+        })
       }
     })
   })

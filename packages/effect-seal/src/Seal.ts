@@ -66,6 +66,7 @@ export type FetchKeysError = Keys.FetchError | InvalidCiphertext | ApprovalMisma
 // -----------------------------------------------------------------------------
 
 /** Package versions by id, per `Objects` service: packages are immutable, so a read answer never changes. */
+const PACKAGE_VERSION_CACHE_CAPACITY = 256
 const packageVersions = /* @__PURE__ */ new WeakMap<object, Map<Address, bigint>>()
 
 /**
@@ -84,10 +85,17 @@ export const checkFirstVersion = (
     let cache = packageVersions.get(objects)
     if (cache === undefined) packageVersions.set(objects, cache = new Map())
     let version = cache.get(id)
-    if (version === undefined) {
+    if (version !== undefined) {
+      cache.delete(id)
+      cache.set(id, version)
+    } else {
       const object = yield* objects.get(id)
       if (object.type !== "package") return yield* new Objects.ObjectNotFound({ objectId: id })
       version = object.version
+      if (cache.size >= PACKAGE_VERSION_CACHE_CAPACITY) {
+        const oldest = cache.keys().next().value
+        if (oldest !== undefined) cache.delete(oldest)
+      }
       cache.set(id, version)
     }
     if (version !== 1n) return yield* new NotFirstVersion({ packageId: id, version })
@@ -316,7 +324,10 @@ export const fetchKeys = (
       const object = yield* parse(data)
       yield* belongs(object, options.session, options.approval)
       const servers = askable(config, object)
-      const key = JSON.stringify([object.threshold, servers.map((s) => [s.objectId, s.weight])])
+      const canonical = servers
+        .map((s) => [s.objectId, s.weight] as const)
+        .sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))
+      const key = JSON.stringify([object.threshold, canonical])
       if (!groups.has(key)) groups.set(key, { servers, threshold: object.threshold })
     }
     for (const { servers, threshold } of groups.values()) {

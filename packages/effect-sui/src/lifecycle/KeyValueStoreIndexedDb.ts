@@ -177,13 +177,13 @@ export const make = (options?: Options): Effect.Effect<KeyValueStore.KeyValueSto
       }
       return current
     }
-    const drop = (db: IDBDatabase) => {
+    const drop = (db: IDBDatabase, opened: Promise<IDBDatabase>) => {
       try {
         db.close()
       } catch {
         // already closed
       }
-      current = undefined // found closed: the next connection() opens afresh
+      if (current === opened) current = undefined // found closed: the next connection() opens afresh
     }
 
     yield* Effect.acquireRelease(
@@ -217,7 +217,8 @@ export const make = (options?: Options): Effect.Effect<KeyValueStore.KeyValueSto
           resume(effect)
         }
         const attempt = (retry: boolean) => {
-          connection().then((db) => {
+          const opened = connection()
+          opened.then((db) => {
             if (finished || signal.aborted) return
             try {
               tx = mode === "readwrite"
@@ -225,7 +226,7 @@ export const make = (options?: Options): Effect.Effect<KeyValueStore.KeyValueSto
                 : db.transaction(storeName, mode)
             } catch (cause) {
               if (retry && isInvalidState(cause)) {
-                drop(db)
+                drop(db, opened)
                 return attempt(false)
               }
               return finish(Effect.fail(storeError(method, cause, key)))

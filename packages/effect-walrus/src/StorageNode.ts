@@ -13,6 +13,7 @@ import * as Context from "effect/Context"
 import * as Duration from "effect/Duration"
 import * as Effect from "effect/Effect"
 import * as Layer from "effect/Layer"
+import * as Predicate from "effect/Predicate"
 import * as Result from "effect/Result"
 import * as Schema from "effect/Schema"
 import * as Stream from "effect/Stream"
@@ -77,7 +78,7 @@ export type Operation =
   | "status"
   | "confirmation"
 
-const isRecord = (u: unknown): u is Record<string, unknown> => typeof u === "object" && u !== null && !Array.isArray(u)
+const isRecord = Predicate.isObject
 
 /** The N7 error envelope, read leniently: whatever of `message` and the first `ErrorInfo.reason` is there. */
 const parseErrorBody = (text: string): { readonly message?: string; readonly reason?: string } => {

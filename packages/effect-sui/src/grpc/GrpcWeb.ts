@@ -30,9 +30,11 @@ const frame = (msg: Uint8Array) => {
   return out
 }
 
+const utf8Decoder = /* @__PURE__ */ new TextDecoder()
+
 const parseTrailers = (bytes: Uint8Array) => {
   const out: Record<string, string> = {}
-  for (const line of new TextDecoder().decode(bytes).split("\r\n")) {
+  for (const line of utf8Decoder.decode(bytes).split("\r\n")) {
     const i = line.indexOf(":")
     if (i > 0) out[line.slice(0, i).trim().toLowerCase()] = line.slice(i + 1).trim()
   }
@@ -320,11 +322,13 @@ export class GrpcWeb extends /* @__PURE__ */ Context.Service<GrpcWeb, {
           )
         }
 
+        const firstMessage = <O>(stream: Stream.Stream<O, RpcError>) =>
+          Stream.runFold(stream, (): Option.Option<O> => Option.none(), (acc, m) => (Option.isNone(acc) ? Option.some(m) : acc))
+
         return GrpcWeb.of({
           unary: (method, request) =>
             // Read through to the trailers: an error status after the message must not be dropped.
-            call(method, request).pipe(
-              Stream.runFold((): Option.Option<any> => Option.none(), (acc, m) => (Option.isNone(acc) ? Option.some(m) : acc)),
+            firstMessage(call(method, request)).pipe(
               Effect.flatMap(Option.match({
                 onNone: () => Effect.fail(new RpcError({ method: method.path, code: "INTERNAL", message: "no response message" })),
                 onSome: Effect.succeed

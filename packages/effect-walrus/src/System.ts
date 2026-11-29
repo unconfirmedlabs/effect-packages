@@ -144,7 +144,15 @@ export const loadWalType = (packageId: Address.Address): Effect.Effect<string, S
         issue: "system::reserve_space has no Coin<T> parameter with a known T"
       })
     }
-    return TypeTag.normalizeString(wal)
+    return yield* Effect.try({
+      try: () => TypeTag.normalizeString(wal),
+      catch: (e) =>
+        new Objects.ObjectDecodeError({
+          objectId: packageId,
+          type: "package",
+          issue: `invalid WAL type argument ${wal}: ${String(e)}`
+        })
+    })
   })
 
 const successForever = (exit: Exit.Exit<unknown, unknown>) => Exit.isSuccess(exit) ? Duration.infinity : Duration.zero

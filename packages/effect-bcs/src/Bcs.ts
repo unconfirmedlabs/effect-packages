@@ -16,6 +16,7 @@
  */
 import * as Effect from "effect/Effect"
 import * as Option from "effect/Option"
+import * as Predicate from "effect/Predicate"
 import * as Result from "effect/Result"
 import * as Schema from "effect/Schema"
 import * as SchemaAST from "effect/SchemaAST"
@@ -151,12 +152,16 @@ export const string = /* @__PURE__ */ withLayout(
   LEAF
 )
 export const byteVector = /* @__PURE__ */ withLayout(Schema.Uint8Array, { _tag: "byteVector" }, LEAF)
-export const bytes = (length: number) =>
-  withLayout(
+export const bytes = (length: number) => {
+  if (!Number.isInteger(length) || length < 0) {
+    throw new RangeError(`Bcs.bytes length must be a non-negative integer, got ${length}`)
+  }
+  return withLayout(
     Schema.Uint8Array.check(Schema.makeFilter((u) => u.length === length || `expected ${length} bytes`)),
     { _tag: "bytes", length },
     LEAF
   )
+}
 
 const ADDRESS = /^0x[0-9a-f]{64}$/
 
@@ -188,12 +193,16 @@ export type Digest = typeof Digest.Type
 export const vector = <S extends Schema.Top>(item: S) =>
   withLayout(Schema.Array(item), { _tag: "vector", item: once(() => layoutOf(item)) }, () => [item])
 
-export const fixedArray = <S extends Schema.Top>(length: number, item: S) =>
-  withLayout(
+export const fixedArray = <S extends Schema.Top>(length: number, item: S) => {
+  if (!Number.isInteger(length) || length < 0) {
+    throw new RangeError(`Bcs.fixedArray length must be a non-negative integer, got ${length}`)
+  }
+  return withLayout(
     Schema.Array(item).check(Schema.makeFilter((a) => a.length === length || `expected ${length} items`)),
     { _tag: "fixedArray", length, item: once(() => layoutOf(item)) },
     () => [item]
   )
+}
 
 export const option = <S extends Schema.Top>(item: S) =>
   withLayout(Schema.Option(item), { _tag: "option", item: once(() => layoutOf(item)) }, () => [item])
@@ -256,7 +265,13 @@ export const enum_ = <const V extends EnumVariants>(variants: V): BcsSchema<Enum
   }))
   const members = kinds.map(({ name, payload, schema }) => {
     if (payload === "unit") return Schema.TaggedStruct(name, {})
-    if (payload === "flat") return Schema.TaggedStruct(name, (schema as Schema.Struct<Schema.Struct.Fields>).fields)
+    if (payload === "flat") {
+      const fields = (schema as Schema.Struct<Schema.Struct.Fields>).fields
+      if ("_tag" in fields) {
+        throw new Error(`Bcs.enum variant "${name}" flattens a struct with a reserved "_tag" field`)
+      }
+      return Schema.TaggedStruct(name, fields)
+    }
     return Schema.TaggedStruct(name, { value: schema! })
   })
   const layout: Layout = {
@@ -502,7 +517,7 @@ class Invalid {}
 const invalid = (ok: boolean) => {
   if (!ok) throw new Invalid()
 }
-const isRecord = (v: unknown): v is Record<string, any> => typeof v === "object" && v !== null && !Array.isArray(v)
+const isRecord = Predicate.isObject
 const isUint = (v: unknown, max: number) => typeof v === "number" && Number.isInteger(v) && v >= 0 && v <= max
 
 /**
@@ -536,7 +551,7 @@ const compile = (layout: Layout): Codec => {
     build(c, l)
   } catch (e) {
     // A part has no layout. Parts already built may hold `c`: make it fail the same way everywhere.
-    c.read = c.write = () => {
+    c.read = c.write = c.readInto = () => {
       throw e
     }
   }
@@ -652,7 +667,11 @@ const build = (c: Codec, l: Layout): void => {
       c.read = (r) => {
         const n = readUleb(r)
         const p = take(r, n)
-        return utf8d.decode(r.buf.subarray(p, p + n))
+        try {
+          return utf8d.decode(r.buf.subarray(p, p + n))
+        } catch {
+          fail("invalid utf-8", p)
+        }
       }
       c.write = (w, v) => {
         invalid(typeof v === "string")

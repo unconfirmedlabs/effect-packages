@@ -27,8 +27,11 @@ const ABILITIES: Record<number, M.Ability> = { 1: "copy", 2: "drop", 3: "store",
 const VISIBILITY: Record<number, M.Visibility> = { 1: "private", 2: "public", 3: "package" }
 
 const splitTypeName = (typeName: string) => {
-  const [address, module, name] = typeName.split("::") as [string, string, string]
-  return { address: M.normalizeAddress(address), module, name }
+  const parts = typeName.split("::")
+  if (parts.length !== 3 || !parts[0] || !parts[1] || !parts[2]) {
+    throw new M.CodegenError({ message: `invalid Move type name: ${typeName}` })
+  }
+  return { address: M.normalizeAddress(parts[0]), module: parts[1], name: parts[2] }
 }
 
 const bodyAddresses = (b: P.OpenSignatureBody | undefined, out: Set<string>): void => {
@@ -72,7 +75,11 @@ export const load = (
           ? Effect.fail(new M.CodegenError({ message: `package ${id} not found` }))
           : Effect.succeed(r.package))
 
-    const root = yield* fetch(M.normalizeAddress(packageId))
+    const normalizedId = yield* Effect.try({
+      try: () => M.normalizeAddress(packageId),
+      catch: (e) => new M.CodegenError({ message: e instanceof Error ? e.message : String(e) })
+    })
+    const root = yield* fetch(normalizedId)
     const linkage = new Map((root.linkage ?? []).map((l) => [M.normalizeAddress(l.original_id!), M.normalizeAddress(l.upgraded_id!)]))
     const loaded = new Map<string, P.Package>() // by original id
     const aliases = new Map<string, string>() // any id of a package -> its original id

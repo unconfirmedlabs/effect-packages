@@ -188,11 +188,11 @@ const validate = (options: FetchOptions): Effect.Effect<ReadonlyArray<Member>> =
  * server but the deniers (cached ones included) could not reach it.
  */
 const reasonOf = (
-  failures: ReadonlyArray<{ readonly weight: number; readonly error: KeyServerError }>,
+  failures: ReadonlyArray<Quorum.Failure<unknown, KeyServerError>>,
   threshold: number,
   totalWeight: number
 ): "denied" | "unreachable" => {
-  const denied = Quorum.failedWeight(failures as ReadonlyArray<Quorum.Failure<unknown, KeyServerError>>, KeyServerApi.definitive)
+  const denied = Quorum.failedWeight(failures, KeyServerApi.definitive)
   return denied >= threshold || totalWeight - denied < threshold ? "denied" : "unreachable"
 }
 
@@ -218,7 +218,9 @@ export const fetch = (
 
     // 1. Expiry, before the cache.
     const now = yield* Clock.currentTimeMillis
-    if (yield* session.isExpired) return yield* new SessionKeyExpired({ expiresAt: session.expiresAt, now })
+    if (now >= session.expiresAt - SessionKey.EXPIRY_MARGIN_MS) {
+      return yield* new SessionKeyExpired({ expiresAt: session.expiresAt, now })
+    }
 
     // 2. Full ids, deduplicated (H6: the answer has one entry per command).
     const fullIds = new Map<string, Uint8Array>()
@@ -342,10 +344,14 @@ export const fetch = (
       })
     )
 
-    // 6. Cache whatever verified, then decide.
+    // 6. Cache whatever verified (best-effort if the session expired mid-fetch), then decide.
     const answered = Result.isSuccess(outcome) ? outcome.success.successes : outcome.failure.successes
     for (const s of answered) {
-      for (const [h, key] of s.value) yield* cache.set(fullIds.get(h)!, s.member.objectId, key)
+      for (const [h, key] of s.value) {
+        yield* cache.set(fullIds.get(h)!, s.member.objectId, key).pipe(
+          Effect.catchTag("SessionKeyExpired", () => Effect.void)
+        )
+      }
     }
     if (Result.isSuccess(outcome)) {
       return derived([...complete, ...answered.map((s) => ({ objectId: s.member.objectId, keys: s.value }))])
@@ -355,7 +361,7 @@ export const fetch = (
     return yield* new ThresholdNotMet({
       reason: e.reason === "insufficientWeight"
         ? "insufficientWeight"
-        : reasonOf(failures, threshold, totalWeight),
+        : reasonOf(e.failures, threshold, totalWeight),
       threshold,
       weight: cachedWeight + e.weight,
       totalWeight,

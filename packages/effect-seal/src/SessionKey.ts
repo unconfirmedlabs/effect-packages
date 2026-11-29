@@ -26,6 +26,7 @@ import * as Duration from "effect/Duration"
 import * as Effect from "effect/Effect"
 import * as Exit from "effect/Exit"
 import * as Option from "effect/Option"
+import * as Predicate from "effect/Predicate"
 import * as Redacted from "effect/Redacted"
 import * as Schema from "effect/Schema"
 import * as Entropy from "./Entropy.ts"
@@ -127,7 +128,7 @@ const SIGNATURE_LENGTHS: Readonly<Record<number, number | undefined>> = {
 const signatureShape = (sig: Uint8Array): string | undefined => {
   if (sig.length < 2) return "signature is empty"
   const flag = sig[0]!
-  if (!(flag in SIGNATURE_LENGTHS)) return `unknown signature scheme flag 0x${flag.toString(16).padStart(2, "0")}`
+  if (!Object.hasOwn(SIGNATURE_LENGTHS, flag)) return `unknown signature scheme flag 0x${flag.toString(16).padStart(2, "0")}`
   const expected = SIGNATURE_LENGTHS[flag]
   if (expected !== undefined && sig.length !== expected) return `expected a ${expected}-byte signature, got ${sig.length}`
   return undefined
@@ -254,7 +255,7 @@ const assemble = (p: Parts): Effect.Effect<SessionKey> =>
       sessionVk: publicKey.slice(),
       creationTime: p.createdAt,
       ttlMin: p.ttlMin,
-      signature,
+      signature: signature.slice(),
       ...(p.mvrName !== undefined && { mvrName: p.mvrName })
     })
     const signer = p.signer
@@ -271,8 +272,8 @@ const assemble = (p: Parts): Effect.Effect<SessionKey> =>
       createdAt: p.createdAt,
       ttlMinutes: p.ttlMin,
       expiresAt,
-      publicKey,
-      personalMessage: message,
+      publicKey: publicKey.slice(),
+      personalMessage: message.slice(),
       certificate: Effect.andThen(
         ensureLive(expiresAt),
         Effect.suspend(() => state.signature !== undefined ? Effect.succeed(state.signature) : sign)
@@ -428,8 +429,8 @@ export const fromExported = (
   options?: { readonly signer?: MessageSigner; readonly cacheCapacity?: number }
 ): Effect.Effect<SessionKey, SessionKeyExpired | InvalidSessionKey> =>
   Effect.gen(function*() {
-    const raw = typeof exported === "object" && exported !== null && Redacted.isRedacted((exported as any).sessionKey)
-      ? { ...exported, sessionKey: Redacted.value((exported as any).sessionKey) }
+    const raw = Predicate.isObject(exported) && "sessionKey" in exported && Redacted.isRedacted(exported.sessionKey)
+      ? { ...exported, sessionKey: Redacted.value(exported.sessionKey) }
       : exported
     const e = yield* decodeExported(raw).pipe(
       Effect.mapError(() => new InvalidSessionKey({ reason: "not an exported session key" }))

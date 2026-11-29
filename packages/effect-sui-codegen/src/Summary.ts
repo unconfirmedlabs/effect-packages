@@ -413,9 +413,11 @@ export const load = (path: string, options: SummaryOptions = {}): Effect.Effect<
         for (const o of metadata.type_origins?.[label] ?? []) origin(o.module_name, o.datatype_name, o.package)
         if (isRoot) {
           for (const [key, id] of Object.entries(options.typeOrigins ?? {})) {
-            const [module, datatype] = key.split("::")
-            if (module === undefined || datatype === undefined) throw new M.CodegenError({ message: `typeOrigins key ${key} is not module::Type` })
-            origin(module, datatype, id)
+            const parts = key.split("::")
+            if (parts.length !== 2 || !parts[0] || !parts[1]) {
+              throw new M.CodegenError({ message: `typeOrigins key ${key} is not module::Type` })
+            }
+            origin(parts[0], parts[1], id)
           }
         }
         const rendered = M.renderedAddress(address)

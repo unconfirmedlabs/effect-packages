@@ -78,7 +78,6 @@ export const fromProgrammable = (ptb: T.ProgrammableTransaction): Result.Result<
     if (!cmd.arguments.every((a) => a._tag === "Input")) return fail(`Only pure inputs are allowed${at}`)
     const arg = cmd.arguments[0]
     if (arg === undefined) return fail(`Empty args${at}`)
-    if (arg._tag !== "Input") return fail(`Invalid index for first argument${at}`)
     const input = ptb.inputs[arg.value]
     if (input === undefined || input._tag !== "Pure") return fail(`Invalid first parameter for seal_approve${at}`)
     const id = decodeId(input.bytes)
