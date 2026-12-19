@@ -210,9 +210,46 @@ const plaintext = yield* Seal.decrypt({ data: encryptedObject, session, approval
 
 **Live tests.** `SUI_LIVE=1 bun test packages/effect-seal` runs against testnet without spending anything: key server objects and proofs, and decryption with fresh in-memory keys under Mysten's canary policies (`account_based`, `tle`). That covers interop with `@mysten/seal`, a denial, `fetchKeys`, a wallet signer, an unreachable server and open-mode errors. Add `SEAL_LIVE=1` to also run the owned-object policy (`private_data`) signed with `SUI_LIVE_PRIVATE_KEY` (a funded testnet key). That creates one small object per run, about 0.003 SUI, not refundable.
 
+### Full-node gRPC
+
+The [Sui full-node reference](https://docs.sui.io/references/fullnode-protocol) describes seven services.
+`@unconfirmed/effect-sui/grpc` exports typed `Rpc` handles for all 32 methods and their `Proto` request and response types.
+Use `grpc.unary` for the 24 single-response methods and `grpc.serverStream` for the eight streaming methods.
+Your provider determines which methods and historical checkpoints it serves.
+
+```ts
+import { GrpcWeb, Rpc } from "@unconfirmed/effect-sui/grpc"
+import * as Effect from "effect/Effect"
+
+export const readObjects = (ids: string[]) => Effect.gen(function*() {
+  const grpc = yield* GrpcWeb
+  return yield* grpc.unary(Rpc.LedgerService_BatchGetObjects, {
+    requests: ids.map((object_id) => ({ object_id })),
+    read_mask: { paths: ["object_id", "version", "owner"] }
+  })
+})
+
+export const readBalances = (owners: string[]) => Effect.gen(function*() {
+  const grpc = yield* GrpcWeb
+  return yield* grpc.unary(Rpc.StateService_BatchGetBalances, {
+    requests: owners.map((owner) => ({ owner, coin_type: "0x2::sui::SUI" }))
+  })
+})
+
+export const listObjects = (owner: string) => Effect.gen(function*() {
+  const grpc = yield* GrpcWeb
+  return grpc.serverStream(Rpc.StateService_ListObjects, {
+    owner, options: { limit: 50 }, read_mask: { paths: ["object_id", "version"] }
+  })
+})
+```
+
+Use `BatchGetObjects` for known IDs. Check each result for a per-object error.
+Use `ListObjects` to discover IDs. Each object frame carries a cursor, and the final frame of a successful stream carries an end reason.
+
 ## How it composes
 
-**1. Capabilities are separate services.** Instead of one client with 30 methods there are `Chain`, `Objects`, `Coins`, `Packages`, `Transactions` and `Checkpoints`. A function's type says what it touches:
+**1. Capabilities are separate services.** The SDK groups commonly used methods under `Chain`, `Objects`, `Coins`, `Packages`, `Transactions` and `Checkpoints`. A function's type says what it touches:
 
 ```ts nocheck
 Resolve.inputs   // Effect<Plan, ObjectNotFound | RpcError | InvalidTransaction, Objects | Packages>

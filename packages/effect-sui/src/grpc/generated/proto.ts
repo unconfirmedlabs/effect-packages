@@ -92,7 +92,9 @@ export const SignatureScheme = {
   BLS12381: 4,
   ZKLOGIN: 5,
   PASSKEY: 6,
-  MLDSA65: 7
+  MLDSA65: 7,
+  VERSIONED_ZKLOGIN: 8,
+  SECP384R1: 9
 } as const
 export type SignatureScheme = (typeof SignatureScheme)[keyof typeof SignatureScheme]
 
@@ -105,6 +107,7 @@ export interface UserSignature {
     | { readonly _tag: "multisig"; readonly value: MultisigAggregatedSignature }
     | { readonly _tag: "zklogin"; readonly value: ZkLoginAuthenticator }
     | { readonly _tag: "passkey"; readonly value: PasskeyAuthenticator }
+    | { readonly _tag: "versioned_zklogin"; readonly value: VersionedZkLoginAuthenticator }
 }
 
 /** sui.rpc.v2.SimpleSignature */
@@ -120,11 +123,25 @@ export interface ZkLoginPublicIdentifier {
   readonly address_seed?: string
 }
 
+/** sui.rpc.v2.VersionedZkLoginPublicIdentifier */
+export interface VersionedZkLoginPublicIdentifier {
+  readonly identifier?:
+    | { readonly _tag: "v2"; readonly value: ZkLoginPublicIdentifierV2 }
+}
+
+/** sui.rpc.v2.ZkLoginPublicIdentifierV2 */
+export interface ZkLoginPublicIdentifierV2 {
+  readonly iss?: string
+  readonly address_seed_sha256?: Uint8Array
+  readonly second_signature_kind?: ZkLoginSecondSignature_Kind
+}
+
 /** sui.rpc.v2.MultisigMemberPublicKey */
 export interface MultisigMemberPublicKey {
   readonly scheme?: SignatureScheme
   readonly public_key?: Uint8Array
   readonly zklogin?: ZkLoginPublicIdentifier
+  readonly versioned_zklogin?: VersionedZkLoginPublicIdentifier
 }
 
 /** sui.rpc.v2.MultisigMember */
@@ -153,6 +170,7 @@ export interface MultisigMemberSignature {
   readonly signature?: Uint8Array
   readonly zklogin?: ZkLoginAuthenticator
   readonly passkey?: PasskeyAuthenticator
+  readonly versioned_zklogin?: VersionedZkLoginAuthenticator
 }
 
 /** sui.rpc.v2.ZkLoginAuthenticator */
@@ -164,12 +182,62 @@ export interface ZkLoginAuthenticator {
   readonly jwk_id?: JwkId
 }
 
+/** sui.rpc.v2.VersionedZkLoginAuthenticator */
+export interface VersionedZkLoginAuthenticator {
+  readonly authenticator?:
+    | { readonly _tag: "v2"; readonly value: ZkLoginWithEnclave }
+}
+
+/** sui.rpc.v2.ZkLoginWithEnclave */
+export interface ZkLoginWithEnclave {
+  readonly inputs?: ZkLoginInputsV2
+  readonly max_epoch?: bigint
+  readonly user_signature?: SimpleSignature
+  readonly second_signature?: ZkLoginSecondSignature
+  readonly public_identifier?: ZkLoginPublicIdentifierV2
+  readonly jwk_id?: JwkId
+}
+
+/** sui.rpc.v2.ZkLoginSecondSignature */
+export interface ZkLoginSecondSignature {
+  readonly kind?: ZkLoginSecondSignature_Kind
+  readonly enclave_signature?: ZkLoginEnclaveSignature
+}
+
+/** sui.rpc.v2.ZkLoginSecondSignature.Kind */
+export const ZkLoginSecondSignature_Kind = {
+  KIND_UNKNOWN: 0,
+  NONE: 1,
+  ENOKI_ENCLAVE: 2
+} as const
+export type ZkLoginSecondSignature_Kind = (typeof ZkLoginSecondSignature_Kind)[keyof typeof ZkLoginSecondSignature_Kind]
+
+/** sui.rpc.v2.ZkLoginEnclaveSignature */
+export interface ZkLoginEnclaveSignature {
+  readonly signature?:
+    | { readonly _tag: "indexed_p384"; readonly value: ZkLoginEnclaveIndexedP384 }
+}
+
+/** sui.rpc.v2.ZkLoginEnclaveIndexedP384 */
+export interface ZkLoginEnclaveIndexedP384 {
+  readonly key_index?: number
+  readonly signature?: Uint8Array
+}
+
 /** sui.rpc.v2.ZkLoginInputs */
 export interface ZkLoginInputs {
   readonly proof_points?: ZkLoginProof
   readonly iss_base64_details?: ZkLoginClaim
   readonly header_base64?: string
   readonly address_seed?: string
+}
+
+/** sui.rpc.v2.ZkLoginInputsV2 */
+export interface ZkLoginInputsV2 {
+  readonly compressed_proof?: Uint8Array
+  readonly ext_iss_ascii?: string
+  readonly header_json?: string
+  readonly address_seed_sha256?: Uint8Array
 }
 
 /** sui.rpc.v2.ZkLoginProof */
@@ -1933,6 +2001,7 @@ export type RegulatedCoinMetadata_CoinRegulatedState = (typeof RegulatedCoinMeta
 export interface GetBalanceRequest {
   readonly owner?: string
   readonly coin_type?: string
+  readonly at_checkpoint?: bigint
 }
 
 /** sui.rpc.v2.GetBalanceResponse */
@@ -1940,17 +2009,31 @@ export interface GetBalanceResponse {
   readonly balance?: Balance
 }
 
+/** sui.rpc.v2.BatchGetBalancesRequest */
+export interface BatchGetBalancesRequest {
+  readonly requests?: ReadonlyArray<GetBalanceRequest>
+}
+
+/** sui.rpc.v2.BatchGetBalancesResponse */
+export interface BatchGetBalancesResponse {
+  readonly balances?: ReadonlyArray<Balance>
+}
+
 /** sui.rpc.v2.ListBalancesRequest */
 export interface ListBalancesRequest {
   readonly owner?: string
   readonly page_size?: number
   readonly page_token?: Uint8Array
+  readonly options?: QueryOptions
+  readonly at_checkpoint?: bigint
 }
 
 /** sui.rpc.v2.ListBalancesResponse */
 export interface ListBalancesResponse {
   readonly balances?: ReadonlyArray<Balance>
   readonly next_page_token?: Uint8Array
+  readonly cursors?: ReadonlyArray<Uint8Array>
+  readonly end?: QueryEnd
 }
 
 /** sui.rpc.v2.Balance */
@@ -1968,12 +2051,16 @@ export interface ListDynamicFieldsRequest {
   readonly page_token?: Uint8Array
   readonly read_mask?: FieldMask
   readonly filter?: DynamicFieldFilter
+  readonly options?: QueryOptions
+  readonly at_checkpoint?: bigint
 }
 
 /** sui.rpc.v2.ListDynamicFieldsResponse */
 export interface ListDynamicFieldsResponse {
   readonly dynamic_fields?: ReadonlyArray<DynamicField>
   readonly next_page_token?: Uint8Array
+  readonly cursors?: ReadonlyArray<Uint8Array>
+  readonly end?: QueryEnd
 }
 
 /** sui.rpc.v2.DynamicField */
@@ -2005,12 +2092,34 @@ export interface ListOwnedObjectsRequest {
   readonly read_mask?: FieldMask
   readonly object_type?: string
   readonly filter?: ObjectFilter
+  readonly options?: QueryOptions
+  readonly at_checkpoint?: bigint
+  readonly owner_kind?: Owner_OwnerKind
 }
 
 /** sui.rpc.v2.ListOwnedObjectsResponse */
 export interface ListOwnedObjectsResponse {
   readonly objects?: ReadonlyArray<ObjectMessage>
   readonly next_page_token?: Uint8Array
+  readonly cursors?: ReadonlyArray<Uint8Array>
+  readonly end?: QueryEnd
+}
+
+/** sui.rpc.v2.ListObjectsRequest */
+export interface ListObjectsRequest {
+  readonly filter?: ObjectFilter
+  readonly read_mask?: FieldMask
+  readonly options?: QueryOptions
+  readonly at_checkpoint?: bigint
+  readonly owner?: string
+  readonly owner_kind?: Owner_OwnerKind
+}
+
+/** sui.rpc.v2.ListObjectsResponse */
+export interface ListObjectsResponse {
+  readonly object?: ObjectMessage
+  readonly cursor?: Uint8Array
+  readonly end?: QueryEnd
 }
 
 /** sui.rpc.v2.ExecuteTransactionRequest */
