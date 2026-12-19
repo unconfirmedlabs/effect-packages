@@ -1,12 +1,11 @@
-import * as Cache from "effect/Cache"
-import * as Duration from "effect/Duration"
 import * as Effect from "effect/Effect"
-import * as Exit from "effect/Exit"
 import * as Layer from "effect/Layer"
 import * as Request from "effect/Request"
 import * as RequestResolver from "effect/RequestResolver"
 import type { Address } from "../Address.ts"
 import { type FunctionTarget, type MoveFunction, PackageNotFound, Packages, type Parameter, type Reference } from "../Packages.ts"
+import { groupByRequest } from "../internal/requestScope.ts"
+import { functionCache } from "../internal/functionCache.ts"
 import { RpcError } from "../RpcError.ts"
 import type * as P from "./generated/proto.ts"
 import { convert, MODULES_PATHS } from "./convert.ts"
@@ -48,7 +47,7 @@ const parameter = (p: P.OpenSignature): Parameter => {
 
 /**
  * `Packages` over gRPC. Function signatures are immutable; successful reads are
- * cached for the layer's lifetime, and concurrent reads of one target share a request.
+ * cached per request scope or, by default, per layer, and concurrent reads of one target share a request.
  */
 export const layer: Layer.Layer<Packages, never, GrpcWeb> = /* @__PURE__ */ Layer.effect(
   Packages,
@@ -69,22 +68,14 @@ export const layer: Layer.Layer<Packages, never, GrpcWeb> = /* @__PURE__ */ Laye
             })
           )
         )
-    )
-    // Successes only: a transient failure must not poison the target for the layer's lifetime.
-    const cache = yield* Cache.makeWith(
-      (key: string) => {
-        const [pkg, module, fn] = key.split("::") as [string, string, string]
-        return Effect.request(new GetFunction({ package: pkg as Address, module, function: fn }), resolver)
-      },
-      {
-        capacity: 4096,
-        timeToLive: (exit) => (Exit.isSuccess(exit) ? Duration.infinity : Duration.zero)
-      }
-    )
+    ).pipe(groupByRequest)
+    const getFunction = yield* functionCache((key) => {
+      const [pkg, module, fn] = key.split("::") as [string, string, string]
+      return Effect.request(new GetFunction({ package: pkg as Address, module, function: fn }), resolver)
+    })
 
     return Packages.of({
-      getFunction: (target) => Cache.get(cache, `${target.package}::${target.module}::${target.function}`),
-      // `GetPackage` lists modules without their contents; `GetObject` has them.
+      getFunction,
       getModules: (packageId) =>
         grpc.unary(Rpc.LedgerService_GetObject, { object_id: packageId, read_mask: { paths: MODULES_PATHS } }).pipe(
           Effect.catchIf((e) => e.code === "NOT_FOUND", () => Effect.fail(new PackageNotFound({ packageId }))),

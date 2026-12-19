@@ -1,7 +1,7 @@
 import * as Effect from "effect/Effect"
-import * as Exit from "effect/Exit"
 import * as Layer from "effect/Layer"
 import { Chain, type ChainInfo } from "../Chain.ts"
+import { chainRead } from "../internal/chainRead.ts"
 import { RpcError } from "../RpcError.ts"
 import type { ObjectDigest } from "../TransactionData.ts"
 import * as Rpc from "./generated/lean.ts"
@@ -11,6 +11,9 @@ const missing = (method: string, field: string) =>
   Effect.fail(new RpcError({ method, code: "UNAVAILABLE", message: `incomplete response: no ${field}` }))
 
 /**
+ * With `withRequestScope`, only in-flight reads are shared within the scope.
+ * The TTLs below apply to callers outside a request scope.
+ *
  * `Chain` over gRPC: `info` from `GetServiceInfo`, the gas price from
  * `GetEpoch`. Successes are cached for 30 seconds, failures are not, and
  * concurrent readers share one request. A response without a field the caller
@@ -30,7 +33,7 @@ export const layer: Layer.Layer<Chain, never, GrpcWeb> = /* @__PURE__ */ Layer.e
             ? missing(getEpoch, "reference_gas_price")
             : Effect.succeed(r.epoch.reference_gas_price)
         ),
-        Effect.cachedWithTTL((exit) => (Exit.isSuccess(exit) ? "30 seconds" : 0))
+        chainRead("30 seconds")
       )
     const info = yield* grpc.unary(Rpc.LedgerService_GetServiceInfo, {}).pipe(
       Effect.flatMap((i) => {
@@ -44,7 +47,7 @@ export const layer: Layer.Layer<Chain, never, GrpcWeb> = /* @__PURE__ */ Layer.e
           checkpointHeight: i.checkpoint_height
         })
       }),
-      Effect.cachedWithTTL((exit) => (Exit.isSuccess(exit) ? "30 seconds" : 0))
+      chainRead("30 seconds")
     )
     return Chain.of({ info, referenceGasPrice })
   })

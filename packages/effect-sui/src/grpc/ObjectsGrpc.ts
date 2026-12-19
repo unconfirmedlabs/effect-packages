@@ -7,6 +7,7 @@ import * as RequestResolver from "effect/RequestResolver"
 import * as Stream from "effect/Stream"
 import type { Address } from "../Address.ts"
 import { ObjectNotFound, Objects, type SuiObject } from "../Objects.ts"
+import { groupByRequest } from "../internal/requestScope.ts"
 import { RpcCode, RpcError } from "../RpcError.ts"
 import { convert, OBJECT_MASK, object } from "./convert.ts"
 import type * as P from "./generated/proto.ts"
@@ -41,7 +42,7 @@ const toExit = (objectId: Address, r: P.GetObjectResult | undefined): Exit.Exit<
 class GetObject extends Request.Class<{ readonly objectId: Address }, SuiObject, ObjectNotFound | RpcError> {}
 
 /**
- * `Objects` over gRPC. Concurrent `get`s anywhere in the program are
+ * `Objects` over gRPC. Concurrent `get`s in one request scope are
  * coalesced into `BatchGetObjects` calls of up to 50, and gets of the same id
  * within a batch share one entry.
  */
@@ -64,6 +65,7 @@ export const layer: Layer.Layer<Objects, never, GrpcWeb> = /* @__PURE__ */ Layer
           })
         )
     }).pipe(
+      groupByRequest,
       RequestResolver.setDelay("1 millis"),
       RequestResolver.batchN(MAX_BATCH),
       RequestResolver.withSpan("Objects.get.resolver")

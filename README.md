@@ -34,6 +34,14 @@ Six packages. Every module is its own subpath (`"./*"` in `exports`), so an app 
 | `/enoki` | Enoki client, sponsored transactions (verifies sponsor bytes before signing), zkLogin flow | — |
 | `/wallet` | Wallet-standard Sui wallets: discovery, connect, accounts and chains, a wallet `TransactionSigner` for `Tx.run` / `Tx.execute`, `signAndExecuteTransaction`, `signPersonalMessage`; `Connection`, the app's connection state (remembered, restored, following the wallet's events) | `@wallet-standard/app`, `@scure/base` (+ types from `@wallet-standard/base`) |
 
+### Sui reads in HTTP handlers
+
+When a Worker shares its gRPC or GraphQL layer across invocations, wrap the whole request effect once with `withRequestScope` from `@unconfirmed/effect-sui`. For example, use `HttpRouter.middleware(withRequestScope, { global: true })` in an Effect HTTP server. Apply it inside the router that runs the reads. A separate `Effect.runPromise` starts a new root fiber and needs its own boundary.
+
+Child fibers batch object reads together, including dynamic field lookups. Independent requests never wait on another invocation’s batch timer. Reusing the same wrapped effect creates a new scope on each run. Wrapping each individual lookup prevents batching.
+
+Scoped chain information and gas price reads share work only while in flight. The RPC endpoint controls freshness. Successful Move function signatures are cached within the request. Outside a scope, the existing layer caches and batching behavior apply.
+
 ### BCS
 
 `@unconfirmed/effect-bcs` declares BCS layouts as Effect Schemas: one declaration is the TypeScript type, the validator and the codec.

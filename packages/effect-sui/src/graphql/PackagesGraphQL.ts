@@ -1,7 +1,4 @@
-import * as Cache from "effect/Cache"
-import * as Duration from "effect/Duration"
 import * as Effect from "effect/Effect"
-import * as Exit from "effect/Exit"
 import * as GraphQL from "effect/graphql/GraphQL"
 import * as GraphQLClient from "effect/graphql/GraphQLClient"
 import * as GraphQLGroup from "effect/graphql/GraphQLGroup"
@@ -12,6 +9,7 @@ import * as Schema from "effect/Schema"
 import * as Bcs from "@unconfirmed/effect-bcs/Bcs"
 import * as Address from "../Address.ts"
 import * as Packages from "../Packages.ts"
+import { functionCache } from "../internal/functionCache.ts"
 import { RpcError } from "../RpcError.ts"
 import { Bytes, call } from "./convert.ts"
 
@@ -102,7 +100,7 @@ const parameter = (s: typeof Signature.Type): Packages.Parameter => {
 
 /**
  * `Packages` over GraphQL. Function signatures are immutable, so successful
- * lookups are cached for the layer's lifetime (up to 4096); failures are not
+ * lookups are cached per request scope or, by default, per layer (up to 4096); failures are not
  * cached. Concurrent lookups of the same function share one request.
  *
  * Errors match gRPC: a missing package, module or function is NOT_FOUND, an
@@ -138,13 +136,10 @@ export const layer: Layer.Layer<Packages.Packages, never, GraphQLProtocol.GraphQ
         })
       )
     }
-    const cache = yield* Cache.makeWith(lookup, {
-      capacity: 4096,
-      timeToLive: (exit) => (Exit.isSuccess(exit) ? Duration.infinity : Duration.zero)
-    })
+    const getFunction = yield* functionCache(lookup)
 
     return Packages.Packages.of({
-      getFunction: (target) => Cache.get(cache, `${target.package}::${target.module}::${target.function}`),
+      getFunction,
       getModules: (packageId) =>
         client.GetPackageModules({ package: packageId }).pipe(
           call,

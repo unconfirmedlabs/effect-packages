@@ -7,7 +7,7 @@ import { Effect, Fiber, Layer, Stream } from "effect"
 import { TestClock } from "effect/testing"
 import { GraphQLClientError, GraphQLProtocol } from "effect/graphql"
 import { HttpClient, HttpClientResponse } from "effect/http"
-import { Address, Chain, Checkpoints, Objects, Packages, RpcError, Transactions } from "@unconfirmed/effect-sui"
+import { Address, Chain, Checkpoints, Objects, Packages, RpcError, Transactions, withRequestScope } from "@unconfirmed/effect-sui"
 import * as SuiGraphQL from "../../src/graphql/index.ts"
 import { protoJson } from "../../src/graphql/TransactionsGraphQL.ts"
 import { toProto } from "@unconfirmed/effect-sui/grpc/transaction"
@@ -705,4 +705,33 @@ describe("server-side resolution", () => {
       gasPayment: { objects: [], owner: sender, budget: "5" }
     })
   })
+})
+
+test("GraphQL isolates repeated executions and preserves batching within each request", async () => {
+  const { layer, requests } = scripted((req) => {
+    const { keys } = req.variables as { keys: Array<{ address: string }> }
+    return Effect.succeed({ body: { data: { multiGetObjects: keys.map((k) => objectJson(k.address)) } } })
+  })
+  const read = withRequestScope(getObjects(["0x6", "0x8", "0x6"]))
+  const result = await run(Effect.all([read, read], { concurrency: "unbounded" }), layer)
+  expect(result.flat().map((r) => r._tag)).toEqual(Array(6).fill("Success"))
+  expect(requests.map((r) => r.variables)).toEqual(Array(2).fill({ keys: [{ address: A("0x6") }, { address: A("0x8") }] }))
+})
+
+test("GraphQL scopes join in-flight chain reads and leave freshness to the provider", async () => {
+  const { layer, requests } = scripted(() => Effect.sleep("5 millis").pipe(Effect.as({
+    body: { data: {
+      chainIdentifier: "test",
+      epoch: { epochId: 3, referenceGasPrice: "750" },
+      checkpoint: { sequenceNumber: 9 }
+    } }
+  })))
+  await Effect.runPromise(Effect.gen(function*() {
+    const chain = yield* Chain.Chain
+    const read = withRequestScope(Effect.all([chain.info, chain.referenceGasPrice], { concurrency: "unbounded" }))
+    yield* Effect.all([read, read], { concurrency: "unbounded" })
+    expect(requests).toHaveLength(2)
+    yield* read
+    expect(requests).toHaveLength(3)
+  }).pipe(Effect.provide(SuiGraphQL.ChainGraphQL.layer.pipe(Layer.provide(layer)))))
 })

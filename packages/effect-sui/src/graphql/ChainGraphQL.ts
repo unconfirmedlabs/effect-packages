@@ -1,5 +1,4 @@
 import * as Effect from "effect/Effect"
-import * as Exit from "effect/Exit"
 import * as GraphQL from "effect/graphql/GraphQL"
 import * as GraphQLClient from "effect/graphql/GraphQLClient"
 import * as GraphQLGroup from "effect/graphql/GraphQLGroup"
@@ -7,6 +6,7 @@ import type * as GraphQLProtocol from "effect/graphql/GraphQLProtocol"
 import * as Layer from "effect/Layer"
 import * as Schema from "effect/Schema"
 import * as Chain from "../Chain.ts"
+import { chainRead } from "../internal/chainRead.ts"
 import { RpcError } from "../RpcError.ts"
 import type { ObjectDigest } from "../TransactionData.ts"
 import { call, U64 } from "./convert.ts"
@@ -41,6 +41,9 @@ const unavailable = (what: string) =>
   new RpcError({ method: "ChainInfo", code: "UNAVAILABLE", message: `the indexer reports no ${what}` })
 
 /**
+ * With `withRequestScope`, only in-flight reads are shared within the scope.
+ * The TTLs below apply to callers outside a request scope.
+ *
  * `Chain` over GraphQL. One `ChainInfo` query feeds both members: chain info is
  * cached for 30 seconds, the gas price for a minute; failures are not cached.
  * An indexer that answers null for the current epoch, the latest checkpoint or
@@ -52,7 +55,7 @@ export const layer: Layer.Layer<Chain.Chain, never, GraphQLProtocol.GraphQLProto
     const client = yield* GraphQLClient.make(group)
     const fetch = yield* client.ChainInfo().pipe(
       call,
-      Effect.cachedWithTTL((exit) => (Exit.isSuccess(exit) ? "30 seconds" : 0))
+      chainRead("30 seconds")
     )
     const info = Effect.flatMap(fetch, (r): Effect.Effect<Chain.ChainInfo, RpcError> => {
       if (r.epoch === null) return Effect.fail(unavailable("current epoch"))
@@ -69,7 +72,7 @@ export const layer: Layer.Layer<Chain.Chain, never, GraphQLProtocol.GraphQLProto
         const price = r.epoch?.referenceGasPrice
         return price === undefined || price === null ? Effect.fail(unavailable("reference gas price")) : Effect.succeed(price)
       }),
-      Effect.cachedWithTTL((exit) => (Exit.isSuccess(exit) ? "1 minute" : 0))
+      chainRead("1 minute")
     )
     return Chain.Chain.of({ info, referenceGasPrice })
   })

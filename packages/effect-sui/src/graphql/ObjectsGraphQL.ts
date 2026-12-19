@@ -11,6 +11,7 @@ import * as RequestResolver from "effect/RequestResolver"
 import * as Schema from "effect/Schema"
 import * as Stream from "effect/Stream"
 import * as Objects from "../Objects.ts"
+import { groupByRequest } from "../internal/requestScope.ts"
 import { RpcError } from "../RpcError.ts"
 import { call, MOVE_OBJECT_FIELDS, MoveObjectNode, moveObject, OBJECT_FIELDS, ObjectNode, object } from "./convert.ts"
 
@@ -50,8 +51,8 @@ export const group = GraphQLGroup.make(MultiGetObjects, ListOwnedObjects)
 const decodeObject = Schema.decodeUnknownEffect(ObjectNode)
 
 /**
- * `Objects` over GraphQL. Concurrent `get`s anywhere in the program are
- * deduplicated and coalesced into `multiGetObjects` requests of up to 50 keys.
+ * `Objects` over GraphQL. Concurrent `get`s in one request scope are
+ * deduplicated and coalesced into `multiGetObjects` requests of up to 200 keys.
  *
  * `listOwned`'s `type` filter is passed to GraphQL as is, so it also accepts a
  * package (`0x2`) or module (`0x2::coin`) prefix, which the gRPC layer rejects.
@@ -67,6 +68,7 @@ export const layer: Layer.Layer<Objects.Objects, never, GraphQLProtocol.GraphQLP
       variables: (ids: ReadonlyArray<string>) => ({ keys: ids.map((address) => ({ address })) }),
       path: ["multiGetObjects"]
     }).pipe(
+      groupByRequest,
       RequestResolver.setDelay("1 millis"),
       RequestResolver.batchN(MAX_BATCH),
       RequestResolver.withSpan("Objects.get.resolver")

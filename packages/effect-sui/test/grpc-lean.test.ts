@@ -14,6 +14,7 @@ import * as ProtobufDescriptor from "effect/protobuf/ProtobufDescriptor"
 import * as ProtobufMessage from "effect/protobuf/ProtobufMessage"
 import { readFileSync } from "node:fs"
 import * as Address from "../src/Address.ts"
+import { withRequestScope } from "../src/index.ts"
 import { Chain } from "../src/Chain.ts"
 import { CheckpointData } from "../src/CheckpointData.ts"
 import { Checkpoints } from "../src/Checkpoints.ts"
@@ -205,9 +206,11 @@ const responses: Record<string, ReadonlyArray<object>> = {
 /** A node that encodes each request with the handle the service passed (running its checks) and answers with the full response, decoded by the lean or the full handle. */
 const node = (decodeWith: "lean" | "full") => {
   const seen = new Set<string>()
+  const calls: Array<string> = []
   const respond = (method: Rpc<any, any, boolean>, req: unknown) => {
     const name = short(method.path)
     seen.add(name)
+    calls.push(name)
     method.codec().encode(req)
     const full = fullByPath.get(method.path)!
     const decoder = decodeWith === "lean" ? method.codec() : full.codec()
@@ -217,7 +220,7 @@ const node = (decodeWith: "lean" | "full") => {
     unary: (method, req) => Effect.sync(() => respond(method, req)[0]) as any,
     serverStream: (method, req) => Stream.suspend(() => Stream.fromIterable(respond(method, req))) as any
   }))
-  return { layer, seen }
+  return { layer, seen, calls }
 }
 
 const services = Layer.mergeAll(
@@ -310,4 +313,27 @@ describe("pruned gRPC handles", () => {
     }).pipe(Effect.provide(layer)))
     expect(found).toBe("function")
   })
+})
+
+test("independent gRPC requests share a layer but never a batch or in-flight cache", async () => {
+  const { layer, calls } = node("lean")
+  await Effect.runPromise(Effect.gen(function*() {
+    const objects = yield* Objects
+    const chain = yield* Chain
+    const packages = yield* Packages
+    const fn = packages.getFunction({ package: A(2), module: "pay", function: "transfer" })
+    const read = withRequestScope(Effect.gen(function*() {
+      yield* Effect.all([objects.get(A(5)), objects.get(A(5)), fn, fn], { concurrency: "unbounded" })
+      yield* fn
+      yield* chain.info
+      yield* chain.info
+      yield* chain.referenceGasPrice
+    }))
+    yield* Effect.all([read, read], { concurrency: "unbounded" })
+  }).pipe(Effect.provide(services.pipe(Layer.provide(layer)))))
+  const count = (method: string) => calls.filter((name) => name === method).length
+  expect(count("BatchGetObjects")).toBe(2)
+  expect(count("GetFunction")).toBe(2)
+  expect(count("GetServiceInfo")).toBe(4)
+  expect(count("GetEpoch")).toBe(2)
 })
